@@ -1,0 +1,86 @@
+import cv2
+import numpy as np
+import tflite_runtime.interpreter as tflite  # 라즈베리파이에선 이걸 추천
+import time
+import requests  # HTTP 요청을 위해 추가
+
+
+# 모델 로드
+interpreter = tflite.Interpreter(model_path='/home/soyeondsp/drone_detection/drone_detector.tflite')
+interpreter.allocate_tensors()
+
+# 입력/출력 텐서 정보 가져오기
+input_details = interpreter.get_input_details()
+output_details = interpreter.get_output_details()
+input_shape = input_details[0]['shape']
+
+# 카메라 설정
+cap = cv2.VideoCapture(0)  # USB 웹캠 또는 Pi 카메라
+
+# HTTP 요청 관련 설정
+ESP32_URL = "http://192.168.219.119:5000/status"  # ESP32 IP 주소로 수정ip하세요
+last_sent_time = 0  # 중복 전송 방지용 타이머
+send_interval = 5   # 5초마다 한 번만 전송
+ 
+
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    # 전처리
+    img = cv2.resize(frame, (128, 128))
+    input_data = np.expand_dims(img, axis=0).astype(np.float32) / 255.0
+
+    # 추론
+    interpreter.set_tensor(input_details[0]['index'], input_data)
+    interpreter.invoke()
+    output_data = interpreter.get_tensor(output_details[0]['index'])[0][0]
+
+    # 결과 해석
+    if output_data > 0.5:
+        payload = "Drone detected"
+        color = (0, 0, 255)
+        h, w, _ = frame.shape
+        top_left = (w // 4, h // 4)  # 프레임의 왼쪽 상단
+        bottom_right = (3 * w // 4, 3 * h // 4)  # 프레임의 오른쪽 하단
+        cv2.rectangle(frame, top_left, bottom_right, color, 2)  # 빨간색 프레임
+        
+        # 일정 간격마다 ESP32로 HTTP POST 전송
+        if time.time() - last_sent_time > send_interval:
+            try:
+                response = requests.post(ESP32_URL, data=payload, timeout=2)
+                #print("HTTP 전송 완료:", response.status_code, response.text)
+                print("HTTP 전송 완료", payload)
+                last_sent_time = time.time()
+            except Exception as e:
+                print("HTTP 전송 실패:", e)
+            
+        
+    else:
+        payload = "No drone"
+        color = (0, 255, 0)
+                
+        # 일정 간격마다 ESP32로 HTTP POST 전송
+        if time.time() - last_sent_time > send_interval:
+            try:
+                response = requests.post(ESP32_URL, data=payload, timeout=2)
+                #print("HTTP 전송 완료:", response.status_code, response.text)
+                print("HTTP 전송 완료", payload)
+                last_sent_time = time.time()
+            except Exception as e:
+                print("HTTP 전송 실패:", e)
+        
+
+    # 결과 표시
+    cv2.putText(frame, f"{payload} ({output_data:.2f})", (10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 1, color, 2)
+    cv2.imshow('Drone Detection', frame)
+
+    # 종료 조건
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
